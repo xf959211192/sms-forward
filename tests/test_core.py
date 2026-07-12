@@ -79,6 +79,26 @@ def test_reader_always_uses_sms_namespace():
     assert runner.calls[0][:4] == ["ip", "netns", "exec", "sms-test"]
 
 
+def test_reader_logs_decode_error_without_sms_body(caplog):
+    payload = json.dumps(
+        {
+            "messages": [
+                {
+                    "id": "9",
+                    "number": "10086",
+                    "content": "这不是十六进制",
+                    "date": "26,07,12,14,00,31,+32",
+                    "tag": "0",
+                }
+            ]
+        }
+    )
+    caplog.set_level("INFO")
+    SmsReader(FakeRunner([CommandResult(0, payload, "")])).fetch()
+    assert "短信 9 解码失败" in caplog.text
+    assert "这不是十六进制" not in caplog.text
+
+
 def test_namespace_manager_uses_exact_mac_and_removes_default():
     host = json.dumps(
         [
@@ -119,6 +139,49 @@ def test_namespace_manager_uses_exact_mac_and_removes_default():
     assert state.ifname == "enx9"
     assert any("route" in call and "del" in call and "default" in call for call in runner.calls)
     assert not any("enx10" in call for call in runner.calls)
+    assert any(call[-6:] == ["link", "set", "dev", "enx9", "addrgenmode", "none"] for call in runner.calls)
+    assert any("-6" in call and "address" in call and "flush" in call for call in runner.calls)
+
+
+def test_namespace_manager_never_moves_ambiguous_mac():
+    duplicated = json.dumps(
+        [
+            {"ifname": "usb0", "address": "34:4b:50:00:00:00"},
+            {"ifname": "usb1", "address": "34:4b:50:00:00:00"},
+        ]
+    )
+
+    class AmbiguousRunner(FakeRunner):
+        def run(self, argv, timeout=10, check=False):
+            self.calls.append(list(argv))
+            if argv == ["ip", "netns", "list"]:
+                return CommandResult(0, "sms-test\n", "")
+            if argv == ["ip", "-j", "link", "show"]:
+                return CommandResult(0, duplicated, "")
+            if argv[-4:] == ["ip", "-j", "link", "show"]:
+                return CommandResult(0, "[]", "")
+            return CommandResult(0, "", "")
+
+    runner = AmbiguousRunner()
+    state = NamespaceManager(runner=runner).reconcile()
+    assert state.safe is False
+    assert "多个" in state.error
+    assert not any("set" in call and "netns" in call for call in runner.calls)
+
+
+def test_namespace_manager_logs_device_absence(caplog):
+    class MissingRunner(FakeRunner):
+        def run(self, argv, timeout=10, check=False):
+            self.calls.append(list(argv))
+            if argv == ["ip", "netns", "list"]:
+                return CommandResult(0, "sms-test\n", "")
+            if "-j" in argv and "link" in argv:
+                return CommandResult(0, "[]", "")
+            return CommandResult(0, "", "")
+
+    caplog.set_level("INFO")
+    NamespaceManager(runner=MissingRunner()).reconcile()
+    assert "目标 USB 网卡未发现" in caplog.text
 
 
 class ReaderStub:
@@ -160,6 +223,12 @@ def test_worker_baseline_then_new_sms_and_no_duplicate(db):
     assert db.get_message("25")["status"] == "forwarded"
 
 
+def test_import_new_returns_only_new_count(db):
+    db.import_baseline([sample_sms()])
+    assert db.import_new([sample_sms(), sample_sms("25")]) == 1
+    assert db.import_new([sample_sms("25")]) == 0
+
+
 def test_worker_does_not_send_without_smtp(db):
     mailer = MailerStub()
     worker = Worker(db, NamespaceStub(), ReaderStub([[], [sample_sms("25")]]), mailer)
@@ -167,6 +236,38 @@ def test_worker_does_not_send_without_smtp(db):
     worker.run_once()
     assert mailer.sent == []
     assert db.get_message("25")["status"] == "pending"
+
+
+def test_worker_start_is_idempotent(db, monkeypatch):
+    starts = []
+
+    class ThreadStub:
+        def __init__(self, **kwargs):
+            self.alive = False
+
+        def start(self):
+            self.alive = True
+            starts.append(1)
+
+        def is_alive(self):
+            return self.alive
+
+    monkeypatch.setattr("app.worker.threading.Thread", ThreadStub)
+    worker = Worker(db, NamespaceStub(), ReaderStub([]), MailerStub())
+    assert worker.start() is True
+    assert worker.start() is False
+    assert starts == [1]
+
+
+def test_worker_redacts_secret_from_failure_state(db):
+    class BrokenNamespace:
+        def reconcile(self):
+            raise RuntimeError("password=my-secret")
+
+    db.save_mail_settings({"smtp_secret": "my-secret"})
+    worker = Worker(db, BrokenNamespace(), ReaderStub([]), MailerStub())
+    worker.run_once()
+    assert "my-secret" not in db.get_state("last_error")
 
 
 def test_mailer_uses_direct_smtp_and_utf8():

@@ -88,10 +88,13 @@ class Database:
             rows = db.execute("SELECT key,value FROM runtime_state").fetchall()
         result = {}
         for row in rows:
-            try:
-                result[row["key"]] = json.loads(row["value"])
-            except (json.JSONDecodeError, TypeError):
-                result[row["key"]] = row["value"]
+            value = row["value"]
+            if value.startswith(("{", "[")):
+                try:
+                    value = json.loads(value)
+                except json.JSONDecodeError:
+                    pass
+            result[row["key"]] = value
         return result
 
     def save_settings(self, values: dict[str, str]) -> None:
@@ -159,8 +162,10 @@ class Database:
 
     def import_new(self, messages: list[dict]):
         with self.transaction() as db:
+            before = db.total_changes
             for sms in messages:
                 self._insert_message(db, sms, "pending")
+            return db.total_changes - before
 
     def get_message(self, sms_id: str):
         with self.connect() as db:

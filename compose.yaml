@@ -14,8 +14,7 @@ services:
       - ./data:/app/data
       - ./logs:/app/logs
       - /var/run/netns:/var/run/netns
-      - /sys/class/net:/sys/class/net:ro
-      - /sys/bus/usb/devices:/sys/bus/usb/devices:ro
+      - /sys:/sys:ro
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:18083/api/status"]
       interval: 30s

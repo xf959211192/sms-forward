@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from datetime import datetime
 
 from .config import NETNS_NAME, SMS_URL
+
+LOGGER = logging.getLogger("sms_forward.reader")
 
 
 @dataclass(frozen=True)
@@ -32,6 +35,7 @@ class SmsReader:
         self.runner = runner
 
     def fetch(self) -> list[dict]:
+        LOGGER.info("开始读取短信接口")
         argv = [
             "ip",
             "netns",
@@ -60,6 +64,7 @@ class SmsReader:
                 content = decode_ucs2(raw_content)
             except (ValueError, UnicodeDecodeError) as exc:
                 content = f"[解码失败：{exc}]"
+                LOGGER.warning("短信 %s 解码失败：%s", raw.get("id", "未知"), type(exc).__name__)
             output.append(
                 {
                     "id": str(raw["id"]),
@@ -73,4 +78,5 @@ class SmsReader:
                     "kind": "received",
                 }
             )
+        LOGGER.info("短信接口读取成功，共 %d 条", len(output))
         return output

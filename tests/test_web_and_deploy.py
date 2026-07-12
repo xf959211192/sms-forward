@@ -1,4 +1,8 @@
 from pathlib import Path
+from threading import Thread
+from urllib.request import urlopen
+
+from werkzeug.serving import make_server
 
 from app.app import create_app
 from app.database import Database
@@ -7,6 +11,7 @@ from app.database import Database
 def test_web_pages_and_secret_hiding(tmp_path):
     db = Database(tmp_path / "web.db")
     db.save_mail_settings({"sender": "a@qq.com", "smtp_secret": "超级秘密授权码"})
+    db.set_state("sms_api_ok", "1")
     app = create_app(database=db, start_worker=False)
     app.config.update(TESTING=True)
     client = app.test_client()
@@ -15,12 +20,29 @@ def test_web_pages_and_secret_hiding(tmp_path):
         assert response.status_code == 200
         assert "超级秘密授权码" not in response.get_data(as_text=True)
     assert client.get("/api/status").status_code == 200
+    dashboard = client.get("/").get_data(as_text=True)
+    assert "短信接口" in dashboard
+    assert "正常" in dashboard
+    assert "自动转发" in dashboard
 
 
 def test_state_changes_require_csrf(tmp_path):
     app = create_app(database=Database(tmp_path / "csrf.db"), start_worker=False)
     app.config.update(TESTING=True)
     assert app.test_client().post("/api/worker/start").status_code == 400
+
+
+def test_real_http_server_returns_200(tmp_path):
+    app = create_app(database=Database(tmp_path / "http.db"), start_worker=False)
+    server = make_server("127.0.0.1", 0, app)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with urlopen(f"http://127.0.0.1:{server.server_port}/api/status", timeout=5) as response:
+            assert response.status == 200
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
 
 
 def test_test_mail_endpoint_uses_configured_mailer(tmp_path):
@@ -45,8 +67,32 @@ def test_compose_contract():
     assert "network_mode: host" in text
     assert "ports:" not in text
     assert "/var/run/netns:/var/run/netns" in text
+    assert "/sys:/sys:ro" in text
     assert "./data:/app/data" in text
     assert "./logs:/app/logs" in text
+    assert "--workers 1" in Path("scripts/entrypoint.sh").read_text(encoding="utf-8")
+    assert "--threads 4" in Path("scripts/entrypoint.sh").read_text(encoding="utf-8")
+    assert b"\r\n" not in Path("scripts/entrypoint.sh").read_bytes()
+
+
+def test_gunicorn_hook_starts_exact_application_worker():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("gunicorn_config", "app/gunicorn.conf.py")
+    config = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(config)
+    starts = []
+    fake = type(
+        "GunicornWorker",
+        (),
+        {
+            "wsgi": type(
+                "Wsgi", (), {"extensions": {"worker": type("W", (), {"start": lambda self: starts.append(1)})()}}
+            )()
+        },
+    )()
+    config.post_worker_init(fake)
+    assert starts == [1]
 
 
 def test_no_system_level_installation_files():

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -28,6 +29,11 @@ def _configure_logging(log_dir):
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
         root.addHandler(handler)
         root.setLevel(logging.INFO)
+    if not any(getattr(handler, "sms_forward_console", False) for handler in root.handlers):
+        console = logging.StreamHandler(sys.stdout)
+        console.sms_forward_console = True
+        console.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+        root.addHandler(console)
 
 
 def create_app(database=None, start_worker=False):

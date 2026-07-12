@@ -13,7 +13,7 @@
 
 ## 为什么需要高权限
 
-首个正式版本使用 `privileged: true` 和 `network_mode: host`。前者用于创建网络命名空间并移动物理 USB 网卡；后者让 Web UI 和 QQ SMTP 使用 NAS 的正常网络空间，同时避开已有 Docker 网桥与随身 WiFi 同为 `192.168.0.1` 的冲突。`/var/run/netns` 必须可写；`/sys/class/net` 和 `/sys/bus/usb/devices` 仅只读挂载，用于接口与 USB 辅助识别。host 模式不配置 `ports`。
+首个正式版本使用 `privileged: true` 和 `network_mode: host`。前者用于创建网络命名空间并移动物理 USB 网卡；后者让 Web UI 和 QQ SMTP 使用 NAS 的正常网络空间，同时避开已有 Docker 网桥与随身 WiFi 同为 `192.168.0.1` 的冲突。`/var/run/netns` 必须可写；完整 `/sys` 以只读方式挂载，确保接口 sysfs 符号链接可解析并支持 USB 辅助识别。host 模式不配置 `ports`。
 
 ## 部署到飞牛
 

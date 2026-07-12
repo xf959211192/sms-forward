@@ -62,7 +62,9 @@ class Worker:
                 self.db.import_baseline(messages)
                 self.log.info("首次基线已建立，导入历史短信 %d 条", len(messages))
             else:
-                self.db.import_new(messages)
+                new_count = self.db.import_new(messages)
+                if new_count:
+                    self.log.info("检测到 %d 条新短信", new_count)
                 self._forward_pending()
             self.db.set_state("sms_api_ok", "1")
             self.db.set_state("last_success_at", now)

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .config import ALLOWED_ROUTE, NETNS_ADDRESS, NETNS_NAME, TARGET_MAC
+
+LOGGER = logging.getLogger("sms_forward.namespace")
 
 
 @dataclass(frozen=True)
@@ -80,12 +83,17 @@ class NamespaceManager:
             if not state.namespace_exists:
                 self._run(["ip", "netns", "add", NETNS_NAME], check=True)
                 state.namespace_exists = True
+                LOGGER.info("已创建网络命名空间 %s", NETNS_NAME)
             host = self._links(self._run(["ip", "-j", "link", "show"]))
             inside = self._links(self._run(["ip", "netns", "exec", NETNS_NAME, "ip", "-j", "link", "show"]))
             matches = [("host", link) for link in host if str(link.get("address", "")).lower() == TARGET_MAC]
             matches += [(NETNS_NAME, link) for link in inside if str(link.get("address", "")).lower() == TARGET_MAC]
             if len(matches) != 1:
                 state.error = "未发现目标网卡" if not matches else "发现多个相同目标 MAC，拒绝操作"
+                if not matches:
+                    LOGGER.warning("目标 USB 网卡未发现，MAC=%s", TARGET_MAC)
+                else:
+                    LOGGER.error("发现多个目标 MAC，拒绝移动任何接口")
                 return state
             location, link = matches[0]
             ifname = str(link["ifname"])
@@ -99,16 +107,21 @@ class NamespaceManager:
                 self._run(["ip", "route", "flush", "dev", ifname])
                 self._run(["ip", "link", "set", ifname, "netns", NETNS_NAME], check=True)
                 state.location = NETNS_NAME
+                LOGGER.info("目标网卡 %s 已移动到 %s", ifname, NETNS_NAME)
             prefix = ["ip", "netns", "exec", NETNS_NAME]
             self._run([*prefix, "ip", "link", "set", "lo", "up"])
+            self._run([*prefix, "ip", "link", "set", "dev", ifname, "addrgenmode", "none"])
             self._run([*prefix, "ip", "link", "set", ifname, "up"], check=True)
             self._run([*prefix, "ip", "address", "flush", "dev", ifname])
+            self._run([*prefix, "ip", "-6", "address", "flush", "dev", ifname])
+            self._run([*prefix, "ip", "-6", "route", "flush", "dev", ifname])
             self._run([*prefix, "ip", "address", "add", NETNS_ADDRESS, "dev", ifname], check=True)
             routes_before = self._run([*prefix, "ip", "route", "show"]).stdout.splitlines()
             for route in routes_before:
                 route = route.strip()
                 allowed = route.startswith(f"{ALLOWED_ROUTE} dev {ifname}") and " scope link" in route
                 if route and not allowed:
+                    LOGGER.warning("清除 %s 中的非预期路由：%s", NETNS_NAME, route)
                     self._run([*prefix, "ip", "route", "del", *route.split()])
             routes_result = self._run([*prefix, "ip", "route", "show"])
             state.routes = [r.strip() for r in routes_result.stdout.splitlines() if r.strip()]
@@ -123,7 +136,11 @@ class NamespaceManager:
             )
             if not state.safe:
                 state.error = "sms-test 地址或路由未收敛到安全状态"
+                LOGGER.error("%s：address=%s routes=%s", state.error, state.address, state.routes)
+            else:
+                LOGGER.info("目标网卡 %s 网络状态安全", ifname)
             return state
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             state.error = str(exc)
+            LOGGER.warning("网络命名空间维护失败：%s", state.error)
             return state
