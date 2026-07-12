@@ -7,7 +7,7 @@ from app.config import DEFAULT_SETTINGS, mask_number, redact
 from app.database import Database
 from app.mailer import Mailer, probe_smtp_egress
 from app.namespace_manager import CommandResult, NamespaceManager
-from app.sms_reader import SmsReader, decode_ucs2, parse_sms_date
+from app.sms_reader import DeviceAuthenticationRequired, SmsReader, decode_ucs2, parse_sms_date
 from app.worker import Worker
 
 
@@ -51,6 +51,10 @@ def test_blank_secret_keeps_previous_and_public_view_hides_it(db):
     public = db.get_mail_settings()
     assert public["secret_configured"] is True
     assert "smtp_secret" not in public
+    db.save_device_password("设备密码")
+    db.save_device_password("")
+    assert db.get_settings(include_secret=True)["device_password"] == "设备密码"
+    assert "device_password" not in db.get_settings()
 
 
 def test_decode_and_parse_date():
@@ -97,6 +101,36 @@ def test_reader_logs_decode_error_without_sms_body(caplog):
     SmsReader(FakeRunner([CommandResult(0, payload, "")])).fetch()
     assert "短信 9 解码失败" in caplog.text
     assert "这不是十六进制" not in caplog.text
+
+
+def test_reader_requires_device_password_when_modem_is_logged_out(tmp_path):
+    reader = SmsReader(
+        FakeRunner([CommandResult(0, json.dumps({"loginfo": ""}), "")]),
+        settings_provider=lambda: {"device_password": ""},
+        cookie_path=tmp_path / "device.cookies",
+    )
+    with pytest.raises(DeviceAuthenticationRequired):
+        reader.fetch()
+
+
+def test_reader_logs_in_without_exposing_plain_device_password(tmp_path):
+    runner = FakeRunner(
+        [
+            CommandResult(0, json.dumps({"loginfo": ""}), ""),
+            CommandResult(0, json.dumps({"result": "0"}), ""),
+            CommandResult(0, json.dumps({"messages": []}), ""),
+        ]
+    )
+    reader = SmsReader(
+        runner,
+        settings_provider=lambda: {"device_password": "设备密码"},
+        cookie_path=tmp_path / "device.cookies",
+    )
+    assert reader.fetch() == []
+    login_call = runner.calls[1]
+    assert "goformId=LOGIN" in login_call
+    assert "设备密码" not in " ".join(login_call)
+    assert "--cookie-jar" in login_call
 
 
 def test_namespace_manager_uses_exact_mac_and_removes_default(tmp_path):

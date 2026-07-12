@@ -11,6 +11,7 @@ from app.database import Database
 def test_web_pages_and_secret_hiding(tmp_path):
     db = Database(tmp_path / "web.db")
     db.save_mail_settings({"sender": "a@qq.com", "smtp_secret": "超级秘密授权码"})
+    db.save_device_password("设备后台密码明文")
     db.set_state("sms_api_ok", "1")
     app = create_app(database=db, start_worker=False)
     app.config.update(TESTING=True)
@@ -19,6 +20,7 @@ def test_web_pages_and_secret_hiding(tmp_path):
         response = client.get(path)
         assert response.status_code == 200
         assert "超级秘密授权码" not in response.get_data(as_text=True)
+        assert "设备后台密码明文" not in response.get_data(as_text=True)
     assert client.get("/api/status").status_code == 200
     dashboard = client.get("/").get_data(as_text=True)
     assert "短信接口" in dashboard

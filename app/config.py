@@ -10,8 +10,13 @@ NETNS_NAME = "sms-test"
 NETNS_ADDRESS = "192.168.0.101/24"
 ALLOWED_ROUTE = "192.168.0.0/24"
 SMS_URL = (
-    "http://192.168.0.1/goform/goform_get_cmd_process?cmd=sms_data_total&page=0"
+    "http://192.168.0.1/goform/goform_get_cmd_process?isTest=false&cmd=sms_data_total&page=0"
     "&data_per_page=500&mem_store=1&tags=10&order_by=order+by+id+desc&hide=Young"
+)
+DEVICE_LOGIN_URL = "http://192.168.0.1/goform/goform_set_cmd_process"
+DEVICE_LOGINFO_URL = (
+    "http://192.168.0.1/goform/goform_get_cmd_process?"
+    "multi_data=1&isTest=false&sms_received_flag_flag=0&sts_received_flag_flag=0&cmd=loginfo"
 )
 
 DEFAULT_SETTINGS = {
@@ -44,7 +49,7 @@ def redact(text: str, secrets: list[str] | tuple[str, ...] = ()) -> str:
         if secret:
             result = result.replace(secret, "***")
     return re.sub(
-        r"(?i)(password|passwd|smtp_secret|authorization|cookie)\s*[=:]\s*[^\s,;]+",
+        r"(?i)(password|passwd|smtp_secret|device_password|authorization|cookie)\s*[=:]\s*[^\s,;]+",
         r"\1=***",
         result,
     )

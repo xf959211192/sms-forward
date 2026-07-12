@@ -1,1 +1,16 @@
-{% extends 'base.html' %}{% block content %}<h1>短信设置</h1><form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label>轮询间隔（秒）<input name="poll_interval" type="number" min="5" value="{{ settings.poll_interval }}"></label><label>失败重试次数<input name="retry_count" type="number" min="0" max="10" value="{{ settings.retry_count }}"></label>{% for key,label in [('auto_forward','启用自动转发'),('show_full_number','显示完整号码'),('allow_manual_history','允许手动转发历史短信')] %}<label class="check"><input type="checkbox" name="{{ key }}" value="1" {% if settings[key]=='1' %}checked{% endif %}>{{ label }}</label>{% endfor %}<button>保存设置</button></form>{% endblock %}
+{% extends 'base.html' %}
+{% block content %}
+<h1>短信设置</h1>
+<form method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>设备后台密码
+    <input name="device_password" type="password" autocomplete="new-password" placeholder="{{ '已设置；留空保持不变' if settings.device_password_configured else '请输入随身 WiFi 后台密码' }}">
+  </label>
+  <label>轮询间隔（秒）<input name="poll_interval" type="number" min="5" value="{{ settings.poll_interval }}"></label>
+  <label>失败重试次数<input name="retry_count" type="number" min="0" max="10" value="{{ settings.retry_count }}"></label>
+  {% for key,label in [('auto_forward','启用自动转发'),('show_full_number','显示完整号码'),('allow_manual_history','允许手动转发历史短信')] %}
+  <label class="check"><input type="checkbox" name="{{ key }}" value="1" {% if settings[key]=='1' %}checked{% endif %}>{{ label }}</label>
+  {% endfor %}
+  <button>保存设置</button>
+</form>
+{% endblock %}

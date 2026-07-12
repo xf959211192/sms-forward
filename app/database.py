@@ -110,11 +110,16 @@ class Database:
             result = {r["key"]: r["value"] for r in db.execute("SELECT key,value FROM settings")}
         if not include_secret:
             result.pop("smtp_secret", None)
+            result.pop("device_password", None)
         return result
 
     def save_mail_settings(self, values: dict[str, str]) -> None:
         safe = {k: v for k, v in values.items() if k != "smtp_secret" or str(v).strip()}
         self.save_settings(safe)
+
+    def save_device_password(self, password: str) -> None:
+        if password.strip():
+            self.save_settings({"device_password": password})
 
     def get_mail_settings(self, include_secret=False) -> dict:
         settings = self.get_settings(include_secret=True)

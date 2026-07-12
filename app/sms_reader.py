@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
+import os
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
-from .config import NETNS_NAME, SMS_URL
+from .config import DEVICE_LOGIN_URL, DEVICE_LOGINFO_URL, NETNS_NAME, SMS_URL
 
 LOGGER = logging.getLogger("sms_forward.reader")
+
+
+class DeviceAuthenticationRequired(RuntimeError):
+    """随身 WiFi 后台要求登录，但尚未配置密码。"""
 
 
 @dataclass(frozen=True)
@@ -31,11 +38,12 @@ def parse_sms_date(value: str) -> ParsedDate:
 
 
 class SmsReader:
-    def __init__(self, runner):
+    def __init__(self, runner, settings_provider=None, cookie_path=None):
         self.runner = runner
+        self.settings_provider = settings_provider
+        self.cookie_path = Path(cookie_path) if cookie_path else None
 
-    def fetch(self) -> list[dict]:
-        LOGGER.info("开始读取短信接口")
+    def _curl(self, url, extra=None):
         argv = [
             "ip",
             "netns",
@@ -48,9 +56,56 @@ class SmsReader:
             "--location",
             "--max-time",
             "8",
-            SMS_URL,
+            "--header",
+            "Referer: http://192.168.0.1/index.html",
+            "--header",
+            "X-Requested-With: XMLHttpRequest",
         ]
-        result = self.runner.run(argv, timeout=12)
+        if self.cookie_path:
+            argv.extend(["--cookie", str(self.cookie_path), "--cookie-jar", str(self.cookie_path)])
+        argv.extend(extra or [])
+        argv.append(url)
+        return self.runner.run(argv, timeout=12)
+
+    def _ensure_authenticated(self):
+        result = self._curl(DEVICE_LOGINFO_URL)
+        if result.returncode:
+            raise RuntimeError(result.stderr.strip() or "设备登录状态检查失败")
+        payload = json.loads(result.stdout)
+        if payload.get("loginfo") == "ok":
+            return
+        settings = self.settings_provider() if self.settings_provider else {}
+        password = settings.get("device_password", "")
+        if not password:
+            raise DeviceAuthenticationRequired("随身 WiFi 后台需要登录，请在短信设置中填写设备后台密码")
+        encoded = base64.b64encode(password.encode("utf-8")).decode("ascii")
+        login = self._curl(
+            DEVICE_LOGIN_URL,
+            [
+                "--request",
+                "POST",
+                "--data-urlencode",
+                "isTest=false",
+                "--data-urlencode",
+                "goformId=LOGIN",
+                "--data-urlencode",
+                f"password={encoded}",
+            ],
+        )
+        if login.returncode:
+            raise RuntimeError(login.stderr.strip() or "设备后台登录失败")
+        login_payload = json.loads(login.stdout)
+        if str(login_payload.get("result")) not in {"0", "success"}:
+            raise RuntimeError("设备后台账号或密码错误")
+        if self.cookie_path and self.cookie_path.exists():
+            os.chmod(self.cookie_path, 0o600)
+        LOGGER.info("随身 WiFi 后台认证成功")
+
+    def fetch(self) -> list[dict]:
+        LOGGER.info("开始读取短信接口")
+        if self.settings_provider:
+            self._ensure_authenticated()
+        result = self._curl(SMS_URL)
         if result.returncode:
             raise RuntimeError(result.stderr.strip() or "短信接口读取失败")
         payload = json.loads(result.stdout)

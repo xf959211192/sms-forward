@@ -45,7 +45,16 @@ def create_app(database=None, start_worker=False):
     db = database or Database(data_dir / "sms-forward.db")
     runner = CommandRunner()
     namespace = NamespaceManager(runner)
-    worker = Worker(db, namespace, SmsReader(runner), Mailer())
+    worker = Worker(
+        db,
+        namespace,
+        SmsReader(
+            runner,
+            settings_provider=lambda: db.get_settings(include_secret=True),
+            cookie_path=data_dir / "device.cookies",
+        ),
+        Mailer(),
+    )
     app.extensions.update(database=db, worker=worker, runner=runner)
 
     @app.before_request
@@ -101,6 +110,7 @@ def create_app(database=None, start_worker=False):
     @app.route("/settings/sms", methods=["GET", "POST"])
     def sms_settings():
         if request.method == "POST":
+            db.save_device_password(request.form.get("device_password", ""))
             values = normalize_sms_settings(
                 {
                     key: request.form.get(key, "")
@@ -116,7 +126,9 @@ def create_app(database=None, start_worker=False):
             db.save_settings(values)
             flash("短信设置已保存")
             return redirect(url_for("sms_settings"))
-        return render_template("sms_settings.html", settings=db.get_settings())
+        settings = db.get_settings()
+        settings["device_password_configured"] = bool(db.get_settings(include_secret=True).get("device_password"))
+        return render_template("sms_settings.html", settings=settings)
 
     @app.get("/messages")
     def messages():
