@@ -36,21 +36,21 @@ if [ "$running" -ne 1 ]; then
 fi
 
 echo "[6/8] 检查网络命名空间"
-ip netns list | grep -q '^sms-test\b'
-mac_count=$(ip netns exec sms-test ip -o link | grep -ci 'link/ether 34:4b:50:00:00:00' || true)
+docker compose exec -T sms-forward-app ip netns list | grep -q '^sms-test\b'
+mac_count=$(docker compose exec -T sms-forward-app ip netns exec sms-test ip -o link | grep -ci 'link/ether 34:4b:50:00:00:00' || true)
 if [ "$mac_count" -ne 1 ]; then
   echo "sms-test 中未唯一识别目标 MAC 34:4b:50:00:00:00" >&2
-  ip netns exec sms-test ip -o link
+  docker compose exec -T sms-forward-app ip netns exec sms-test ip -o link
   exit 1
 fi
-addresses=$(ip netns exec sms-test ip -4 address show scope global | grep -o '192\.168\.0\.101/24' || true)
+addresses=$(docker compose exec -T sms-forward-app ip netns exec sms-test ip -4 address show scope global | grep -o '192\.168\.0\.101/24' || true)
 if [ "$addresses" != "192.168.0.101/24" ]; then
   echo "sms-test 未配置唯一目标地址 192.168.0.101/24" >&2
-  ip netns exec sms-test ip -4 address
+  docker compose exec -T sms-forward-app ip netns exec sms-test ip -4 address
   exit 1
 fi
 
-routes=$(ip netns exec sms-test ip -4 route)
+routes=$(docker compose exec -T sms-forward-app ip netns exec sms-test ip -4 route)
 if printf '%s\n' "$routes" | grep -q '^default\b'; then
   echo "sms-test 中发现禁止的 default 路由" >&2
   printf '%s\n' "$routes"

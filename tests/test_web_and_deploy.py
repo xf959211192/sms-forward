@@ -82,8 +82,8 @@ def test_nas_validator_covers_runtime_acceptance():
         "docker compose up -d",
         "docker compose ps",
         "http://127.0.0.1:18083/api/status",
-        "ip netns exec sms-test ip -4 address",
-        "ip netns exec sms-test ip -4 route",
+        "docker compose exec -T sms-forward-app ip netns exec sms-test ip -4 address",
+        "docker compose exec -T sms-forward-app ip netns exec sms-test ip -4 route",
         "docker compose logs",
     ]:
         assert command in script

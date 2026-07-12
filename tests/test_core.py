@@ -99,7 +99,7 @@ def test_reader_logs_decode_error_without_sms_body(caplog):
     assert "这不是十六进制" not in caplog.text
 
 
-def test_namespace_manager_uses_exact_mac_and_removes_default():
+def test_namespace_manager_uses_exact_mac_and_removes_default(tmp_path):
     host = json.dumps(
         [
             {"ifname": "enx9", "address": "34:4b:50:00:00:00"},
@@ -133,10 +133,19 @@ def test_namespace_manager_uses_exact_mac_and_removes_default():
                 return CommandResult(0, '[{"addr_info":[{"local":"192.168.0.101","prefixlen":24}]}]', "")
             return CommandResult(0, "", "")
 
+    usb = tmp_path / "1-1"
+    usb.mkdir()
+    (usb / "idVendor").write_text("19d2\n", encoding="ascii")
+    (usb / "idProduct").write_text("0581\n", encoding="ascii")
     runner = RuleRunner()
-    state = NamespaceManager(runner=runner, sys_root=Path("Z:/missing")).reconcile()
+    state = NamespaceManager(
+        runner=runner,
+        sys_root=Path("Z:/missing"),
+        usb_root=tmp_path,
+    ).reconcile()
     assert state.safe is True
     assert state.ifname == "enx9"
+    assert state.usb_id == "19d2:0581"
     assert any("route" in call and "del" in call and "default" in call for call in runner.calls)
     assert not any("enx10" in call for call in runner.calls)
     assert any(call[-6:] == ["link", "set", "dev", "enx9", "addrgenmode", "none"] for call in runner.calls)

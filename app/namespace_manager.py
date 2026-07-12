@@ -9,7 +9,7 @@ import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from .config import ALLOWED_ROUTE, NETNS_ADDRESS, NETNS_NAME, TARGET_MAC
+from .config import ALLOWED_ROUTE, NETNS_ADDRESS, NETNS_NAME, TARGET_MAC, TARGET_USB_ID
 
 LOGGER = logging.getLogger("sms_forward.namespace")
 
@@ -48,9 +48,15 @@ class NamespaceState:
 
 
 class NamespaceManager:
-    def __init__(self, runner=None, sys_root=Path("/sys/class/net")):
+    def __init__(
+        self,
+        runner=None,
+        sys_root=Path("/sys/class/net"),
+        usb_root=Path("/sys/bus/usb/devices"),
+    ):
         self.runner = runner or CommandRunner()
         self.sys_root = Path(sys_root)
+        self.usb_root = Path(usb_root)
 
     def _run(self, argv, **kwargs):
         return self.runner.run(argv, **kwargs)
@@ -69,6 +75,18 @@ class NamespaceManager:
                 vendor, product = parent / "idVendor", parent / "idProduct"
                 if vendor.exists() and product.exists():
                     return f"{vendor.read_text().strip()}:{product.read_text().strip()}".lower()
+        except OSError:
+            pass
+        # 网卡移入其他 netns 后会从默认空间的 /sys/class/net 消失；
+        # 此时扫描 USB 总线确认目标 USB ID 是否仍然存在，仅作辅助校验。
+        try:
+            for vendor in self.usb_root.glob("*/idVendor"):
+                product = vendor.parent / "idProduct"
+                if not product.exists():
+                    continue
+                usb_id = f"{vendor.read_text().strip()}:{product.read_text().strip()}".lower()
+                if usb_id == TARGET_USB_ID:
+                    return usb_id
         except OSError:
             pass
         return "unknown"
