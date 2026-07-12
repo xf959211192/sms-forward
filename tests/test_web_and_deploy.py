@@ -91,6 +91,7 @@ def test_nas_validator_covers_runtime_acceptance():
     assert "192.168.0.101/24" in script
     assert "34:4b:50:00:00:00" in script
     assert "/tmp/" not in script
+    assert "sms_api_ok" in script
 
 
 def test_gunicorn_hook_starts_exact_application_worker():

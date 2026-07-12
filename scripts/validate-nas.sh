@@ -84,12 +84,14 @@ assert path.exists(), 'SQLite 数据库不存在'
 with sqlite3.connect(path) as db:
     baseline = db.execute("SELECT value FROM runtime_state WHERE key='baseline_complete'").fetchone()
     assert baseline and baseline[0] == '1', '首次短信基线尚未完成'
+    sms_api = db.execute("SELECT value FROM runtime_state WHERE key='sms_api_ok'").fetchone()
+    assert sms_api and sms_api[0] == '1', '短信接口当前不是正常状态'
     historical = db.execute("SELECT count(*) FROM messages WHERE status='historical'").fetchone()[0]
     attempts = db.execute("SELECT count(*) FROM mail_attempts").fetchone()[0]
     settings = dict(db.execute("SELECT key,value FROM settings"))
     if not settings.get('smtp_secret'):
         assert attempts == 0, 'SMTP 未配置时不应产生邮件发送尝试'
-    print(json.dumps({'historical': historical, 'mail_attempts': attempts}, ensure_ascii=False))
+    print(json.dumps({'historical': historical, 'mail_attempts': attempts, 'sms_api_ok': True}, ensure_ascii=False))
 PY
 
 echo "[8/8] 输出最近日志"

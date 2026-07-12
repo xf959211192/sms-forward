@@ -125,12 +125,16 @@ def test_namespace_manager_uses_exact_mac_and_removes_default(tmp_path):
                 self.route_reads += 1
                 routes = (
                     "default via 192.168.0.1 dev enx9\n192.168.0.0/24 dev enx9 scope link"
-                    if self.route_reads == 1
+                    if self.route_reads <= 2
                     else "192.168.0.0/24 dev enx9 scope link"
                 )
                 return CommandResult(0, routes, "")
             if "address" in argv and "show" in argv:
-                return CommandResult(0, '[{"addr_info":[{"local":"192.168.0.101","prefixlen":24}]}]', "")
+                return CommandResult(
+                    0,
+                    '[{"addr_info":[{"family":"inet","local":"192.168.0.101","prefixlen":24}]}]',
+                    "",
+                )
             return CommandResult(0, "", "")
 
     usb = tmp_path / "1-1"
@@ -191,6 +195,43 @@ def test_namespace_manager_logs_device_absence(caplog):
     caplog.set_level("INFO")
     NamespaceManager(runner=MissingRunner()).reconcile()
     assert "目标 USB 网卡未发现" in caplog.text
+
+
+def test_namespace_manager_does_not_reconfigure_already_safe_interface():
+    target = json.dumps([{"ifname": "usb9", "address": "34:4b:50:00:00:00"}])
+    safe_address = json.dumps(
+        [
+            {
+                "ifname": "usb9",
+                "addr_info": [{"family": "inet", "local": "192.168.0.101", "prefixlen": 24}],
+            }
+        ]
+    )
+
+    class SafeRunner(FakeRunner):
+        def run(self, argv, timeout=10, check=False):
+            self.calls.append(list(argv))
+            if argv == ["ip", "netns", "list"]:
+                return CommandResult(0, "sms-test\n", "")
+            if argv == ["ip", "-j", "link", "show"]:
+                return CommandResult(0, "[]", "")
+            if argv[-4:] == ["ip", "-j", "link", "show"]:
+                return CommandResult(0, target, "")
+            if argv[-4:] == ["address", "show", "dev", "usb9"]:
+                return CommandResult(0, safe_address, "")
+            if argv[-2:] == ["route", "show"]:
+                return CommandResult(
+                    0,
+                    "192.168.0.0/24 dev usb9 proto kernel scope link src 192.168.0.101\n",
+                    "",
+                )
+            return CommandResult(0, "", "")
+
+    runner = SafeRunner()
+    state = NamespaceManager(runner=runner).reconcile()
+    assert state.safe is True
+    assert not any("flush" in call for call in runner.calls)
+    assert not any("address" in call and "add" in call for call in runner.calls)
 
 
 class ReaderStub:

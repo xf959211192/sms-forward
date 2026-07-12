@@ -91,6 +91,25 @@ class NamespaceManager:
             pass
         return "unknown"
 
+    def _read_network_state(self, prefix, ifname, state):
+        address_result = self._run([*prefix, "ip", "-j", "address", "show", "dev", ifname])
+        addresses = []
+        if not address_result.returncode:
+            for link in json.loads(address_result.stdout or "[]"):
+                for item in link.get("addr_info", []):
+                    if item.get("family") == "inet":
+                        addresses.append(f"{item.get('local')}/{item.get('prefixlen')}")
+        routes_result = self._run([*prefix, "ip", "route", "show"])
+        state.routes = [route.strip() for route in routes_result.stdout.splitlines() if route.strip()]
+        state.address = NETNS_ADDRESS if addresses == [NETNS_ADDRESS] else ""
+        state.default_route = any(route.startswith("default") for route in state.routes)
+        state.safe = (
+            not state.default_route
+            and state.address == NETNS_ADDRESS
+            and len(state.routes) == 1
+            and state.routes[0].startswith(f"{ALLOWED_ROUTE} dev {ifname}")
+        )
+
     def reconcile(self) -> NamespaceState:
         state = NamespaceState(routes=[])
         try:
@@ -130,6 +149,10 @@ class NamespaceManager:
             self._run([*prefix, "ip", "link", "set", "lo", "up"])
             self._run([*prefix, "ip", "link", "set", "dev", ifname, "addrgenmode", "none"])
             self._run([*prefix, "ip", "link", "set", ifname, "up"], check=True)
+            self._read_network_state(prefix, ifname, state)
+            if state.safe:
+                LOGGER.info("目标网卡 %s 网络状态安全，无需重新配置", ifname)
+                return state
             self._run([*prefix, "ip", "address", "flush", "dev", ifname])
             self._run([*prefix, "ip", "-6", "address", "flush", "dev", ifname])
             self._run([*prefix, "ip", "-6", "route", "flush", "dev", ifname])
@@ -141,17 +164,7 @@ class NamespaceManager:
                 if route and not allowed:
                     LOGGER.warning("清除 %s 中的非预期路由：%s", NETNS_NAME, route)
                     self._run([*prefix, "ip", "route", "del", *route.split()])
-            routes_result = self._run([*prefix, "ip", "route", "show"])
-            state.routes = [r.strip() for r in routes_result.stdout.splitlines() if r.strip()]
-            address_result = self._run([*prefix, "ip", "-j", "address", "show", "dev", ifname])
-            state.address = NETNS_ADDRESS if "192.168.0.101" in address_result.stdout else ""
-            state.default_route = any(r.startswith("default") for r in state.routes)
-            state.safe = (
-                not state.default_route
-                and state.address == NETNS_ADDRESS
-                and len(state.routes) == 1
-                and state.routes[0].startswith(f"{ALLOWED_ROUTE} dev {ifname}")
-            )
+            self._read_network_state(prefix, ifname, state)
             if not state.safe:
                 state.error = "sms-test 地址或路由未收敛到安全状态"
                 LOGGER.error("%s：address=%s routes=%s", state.error, state.address, state.routes)
