@@ -75,6 +75,24 @@ def test_compose_contract():
     assert b"\r\n" not in Path("scripts/entrypoint.sh").read_bytes()
 
 
+def test_nas_validator_covers_runtime_acceptance():
+    script = Path("scripts/validate-nas.sh").read_text(encoding="utf-8")
+    for command in [
+        "docker compose build",
+        "docker compose up -d",
+        "docker compose ps",
+        "http://127.0.0.1:18083/api/status",
+        "ip netns exec sms-test ip -4 address",
+        "ip netns exec sms-test ip -4 route",
+        "docker compose logs",
+    ]:
+        assert command in script
+    assert "default" in script
+    assert "192.168.0.101/24" in script
+    assert "34:4b:50:00:00:00" in script
+    assert "/tmp/" not in script
+
+
 def test_gunicorn_hook_starts_exact_application_worker():
     import importlib.util
 

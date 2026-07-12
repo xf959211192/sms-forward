@@ -29,6 +29,13 @@ docker compose up -d
 curl --fail http://127.0.0.1:18083/api/status
 ```
 
+连接随身 WiFi 后，可运行完整自动验收（会构建并启动项目，不删除任何数据）：
+
+```bash
+cd /vol1/1000/sms-forward
+sh scripts/validate-nas.sh
+```
+
 也可在飞牛 Docker UI 中选择该目录的 `compose.yaml` 创建独立项目。容器名为 `sms-forward-app`，访问地址为 `http://192.168.15.17:18083`。
 
 首次成功读取会把设备现有短信全部标记为历史短信且不发邮件；数据库建立基线后才把新 ID 作为待转发。打开“邮箱设置”填写发件 QQ 邮箱、SMTP 授权码和收件邮箱，再到“短信设置”启用自动转发。授权码留空保存会保留旧值，页面和 API 不回显授权码。

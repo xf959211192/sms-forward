@@ -1,0 +1,97 @@
+#!/bin/sh
+# 在飞牛正式目录中执行完整的构建与运行验收。
+set -eu
+
+PROJECT_DIR=${PROJECT_DIR:-/vol1/1000/sms-forward}
+cd "$PROJECT_DIR"
+
+echo "[1/8] 校验 Compose 配置"
+docker compose config --quiet
+
+echo "[2/8] 构建镜像"
+docker compose build
+
+echo "[3/8] 启动项目"
+docker compose up -d
+
+echo "[4/8] 等待 Web UI"
+attempt=0
+until curl --fail --silent http://127.0.0.1:18083/api/status >/dev/null; do
+  attempt=$((attempt + 1))
+  if [ "$attempt" -ge 30 ]; then
+    docker compose ps
+    docker compose logs --tail=200
+    echo "Web UI 在 60 秒内未就绪" >&2
+    exit 1
+  fi
+  sleep 2
+done
+
+echo "[5/8] 检查容器状态"
+docker compose ps
+running=$(docker compose ps --status running --services | grep -c '^sms-forward-app$' || true)
+if [ "$running" -ne 1 ]; then
+  echo "必须且只能有一个 sms-forward-app 正在运行" >&2
+  exit 1
+fi
+
+echo "[6/8] 检查网络命名空间"
+ip netns list | grep -q '^sms-test\b'
+mac_count=$(ip netns exec sms-test ip -o link | grep -ci 'link/ether 34:4b:50:00:00:00' || true)
+if [ "$mac_count" -ne 1 ]; then
+  echo "sms-test 中未唯一识别目标 MAC 34:4b:50:00:00:00" >&2
+  ip netns exec sms-test ip -o link
+  exit 1
+fi
+addresses=$(ip netns exec sms-test ip -4 address show scope global | grep -o '192\.168\.0\.101/24' || true)
+if [ "$addresses" != "192.168.0.101/24" ]; then
+  echo "sms-test 未配置唯一目标地址 192.168.0.101/24" >&2
+  ip netns exec sms-test ip -4 address
+  exit 1
+fi
+
+routes=$(ip netns exec sms-test ip -4 route)
+if printf '%s\n' "$routes" | grep -q '^default\b'; then
+  echo "sms-test 中发现禁止的 default 路由" >&2
+  printf '%s\n' "$routes"
+  exit 1
+fi
+route_count=$(printf '%s\n' "$routes" | grep -cve '^$')
+if [ "$route_count" -ne 1 ] || ! printf '%s\n' "$routes" | grep -q '^192\.168\.0\.0/24 dev .* scope link'; then
+  echo "sms-test 路由不是唯一的 192.168.0.0/24 直连路由" >&2
+  printf '%s\n' "$routes"
+  exit 1
+fi
+
+echo "[7/8] 检查应用持久状态与首次基线"
+attempt=0
+until docker compose exec -T sms-forward-app python -c "import sqlite3; row=sqlite3.connect('/app/data/sms-forward.db').execute(\"SELECT value FROM runtime_state WHERE key='baseline_complete'\").fetchone(); raise SystemExit(0 if row and row[0]=='1' else 1)"; do
+  attempt=$((attempt + 1))
+  if [ "$attempt" -ge 30 ]; then
+    echo "首次短信基线在 60 秒内未完成" >&2
+    docker compose logs --tail=200
+    exit 1
+  fi
+  sleep 2
+done
+docker compose exec -T sms-forward-app python - <<'PY'
+import json
+import sqlite3
+from pathlib import Path
+
+path = Path('/app/data/sms-forward.db')
+assert path.exists(), 'SQLite 数据库不存在'
+with sqlite3.connect(path) as db:
+    baseline = db.execute("SELECT value FROM runtime_state WHERE key='baseline_complete'").fetchone()
+    assert baseline and baseline[0] == '1', '首次短信基线尚未完成'
+    historical = db.execute("SELECT count(*) FROM messages WHERE status='historical'").fetchone()[0]
+    attempts = db.execute("SELECT count(*) FROM mail_attempts").fetchone()[0]
+    settings = dict(db.execute("SELECT key,value FROM settings"))
+    if not settings.get('smtp_secret'):
+        assert attempts == 0, 'SMTP 未配置时不应产生邮件发送尝试'
+    print(json.dumps({'historical': historical, 'mail_attempts': attempts}, ensure_ascii=False))
+PY
+
+echo "[8/8] 输出最近日志"
+docker compose logs --tail=100
+echo "验收通过：UI http://192.168.15.17:18083"
