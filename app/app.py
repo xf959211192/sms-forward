@@ -16,6 +16,7 @@ from .database import Database
 from .mailer import Mailer, probe_smtp_egress
 from .namespace_manager import CommandRunner, NamespaceManager
 from .sms_reader import SmsReader
+from .sms_sender import SmsSender, validate_content, validate_recipient
 from .worker import Worker
 
 
@@ -45,16 +46,12 @@ def create_app(database=None, start_worker=False):
     db = database or Database(data_dir / "sms-forward.db")
     runner = CommandRunner()
     namespace = NamespaceManager(runner)
-    worker = Worker(
-        db,
-        namespace,
-        SmsReader(
-            runner,
-            settings_provider=lambda: db.get_settings(include_secret=True),
-            cookie_path=data_dir / "device.cookies",
-        ),
-        Mailer(),
+    sms_reader = SmsReader(
+        runner,
+        settings_provider=lambda: db.get_settings(include_secret=True),
+        cookie_path=data_dir / "device.cookies",
     )
+    worker = Worker(db, namespace, sms_reader, Mailer(), SmsSender(runner, sms_reader.ensure_authenticated))
     app.extensions.update(database=db, worker=worker, runner=runner)
 
     @app.before_request
@@ -120,6 +117,7 @@ def create_app(database=None, start_worker=False):
                         "auto_forward",
                         "show_full_number",
                         "allow_manual_history",
+                        "enable_sms_send",
                     )
                 }
             )
@@ -129,6 +127,41 @@ def create_app(database=None, start_worker=False):
         settings = db.get_settings()
         settings["device_password_configured"] = bool(db.get_settings(include_secret=True).get("device_password"))
         return render_template("sms_settings.html", settings=settings)
+
+    @app.route("/send", methods=["GET", "POST"])
+    def send_sms():
+        settings = db.get_settings()
+        if request.method == "POST":
+            if settings.get("enable_sms_send") != "1":
+                abort(403, "短信发送功能尚未启用")
+            if request.form.get("confirm_send") != "1":
+                abort(400, "必须明确确认发送")
+            token = request.form.get("request_token", "")
+            if not token or not secrets.compare_digest(token, session.get("sms_send_token", "")):
+                abort(400, "发送令牌无效或已使用")
+            try:
+                recipient = validate_recipient(request.form.get("recipient", ""))
+                content = validate_content(request.form.get("content", ""))
+            except ValueError as exc:
+                abort(400, str(exc))
+            session.pop("sms_send_token", None)
+            task_id = db.create_outbound(token, recipient, content)
+            worker.trigger()
+            return redirect(url_for("outbound_detail", task_id=task_id))
+        session["sms_send_token"] = secrets.token_urlsafe(24)
+        return render_template(
+            "send_sms.html",
+            settings=settings,
+            records=db.list_outbound(),
+            request_token=session["sms_send_token"],
+        )
+
+    @app.get("/outbound/<int:task_id>")
+    def outbound_detail(task_id):
+        task = db.get_outbound(task_id)
+        if not task:
+            abort(404)
+        return render_template("outbound_detail.html", task=task, settings=db.get_settings())
 
     @app.get("/messages")
     def messages():

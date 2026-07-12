@@ -1,0 +1,6 @@
+{% extends 'base.html' %}
+{% block title %}发送任务 {{ task.id }}{% endblock %}
+{% block content %}<h1>发送任务 {{ task.id }}</h1>
+<dl><dt>收件号码</dt><dd>{{ task.recipient if settings.show_full_number=='1' else mask_number(task.recipient) }}</dd><dt>状态</dt><dd>{{ task.status }}</dd><dt>创建时间</dt><dd>{{ task.created_at }}</dd><dt>发送时间</dt><dd>{{ task.sent_at or '-' }}</dd><dt>尝试次数</dt><dd>{{ task.attempts }}</dd><dt>错误</dt><dd>{{ task.last_error or '-' }}</dd></dl>
+<h2>短信正文</h2><pre class="message">{{ task.content }}</pre><p><a href="/send">返回发送页面</a></p>
+{% endblock %}

@@ -8,6 +8,7 @@ from app.database import Database
 from app.mailer import Mailer, probe_smtp_egress
 from app.namespace_manager import CommandResult, NamespaceManager
 from app.sms_reader import DeviceAuthenticationRequired, SmsReader, decode_ucs2, parse_sms_date
+from app.sms_sender import SmsSender, SmsSendError, validate_content, validate_recipient
 from app.worker import Worker
 
 
@@ -292,6 +293,18 @@ class MailerStub:
         self.sent.append(message["id"])
 
 
+class SmsSenderStub:
+    def __init__(self, error=None):
+        self.sent = []
+        self.error = error
+
+    def send(self, recipient, content):
+        self.sent.append((recipient, content))
+        if self.error:
+            raise self.error
+        return "success"
+
+
 def test_worker_baseline_then_new_sms_and_no_duplicate(db):
     mailer = MailerStub()
     db.save_mail_settings({"sender": "a@qq.com", "recipient": "b@qq.com", "smtp_secret": "x"})
@@ -311,6 +324,76 @@ def test_import_new_returns_only_new_count(db):
     db.import_baseline([sample_sms()])
     assert db.import_new([sample_sms(), sample_sms("25")]) == 1
     assert db.import_new([sample_sms("25")]) == 0
+
+
+def test_outbound_token_is_unique_and_state_is_persistent(db):
+    first = db.create_outbound("token-1", "+8613800138000", "测试短信")
+    second = db.create_outbound("token-1", "+8613800138000", "测试短信")
+    assert first == second
+    claimed = db.claim_outbound()
+    assert claimed["id"] == first
+    assert claimed["status"] == "sending"
+    db.mark_outbound_sent(first, "success")
+    assert db.get_outbound(first)["status"] == "sent"
+    assert db.outbound_attempts_last_minute() == 1
+
+
+def test_outbound_failure_is_not_automatically_requeued(db):
+    task_id = db.create_outbound("token-fail", "10086", "失败测试")
+    db.claim_outbound()
+    db.mark_outbound_failed(task_id, "设备未确认")
+    assert db.get_outbound(task_id)["status"] == "failed"
+    assert db.claim_outbound() is None
+
+
+def test_outbound_sending_task_becomes_failed_after_restart(tmp_path):
+    path = tmp_path / "restart.db"
+    first = Database(path)
+    task_id = first.create_outbound("restart-token", "10086", "可能已发送")
+    first.claim_outbound()
+    restarted = Database(path)
+    task = restarted.get_outbound(task_id)
+    assert task["status"] == "failed"
+    assert "重启" in task["last_error"]
+    assert restarted.claim_outbound() is None
+
+
+@pytest.mark.parametrize("number", ["10086", "+8613800138000", "95588"])
+def test_validate_recipient_accepts_single_normal_number(number):
+    assert validate_recipient(number) == number
+
+
+@pytest.mark.parametrize("number", ["", "12", "138 0013 8000", "10086,10010", "+12+34", "1" * 21])
+def test_validate_recipient_rejects_unsafe_number(number):
+    with pytest.raises(ValueError):
+        validate_recipient(number)
+
+
+def test_validate_content_enforces_unicode_length():
+    assert validate_content("  测试短信  ") == "测试短信"
+    with pytest.raises(ValueError):
+        validate_content("")
+    with pytest.raises(ValueError):
+        validate_content("测" * 501)
+
+
+def test_sms_sender_uses_netns_and_only_send_sms_command():
+    runner = FakeRunner([CommandResult(0, json.dumps({"result": "success"}), "")])
+    authenticated = []
+    sender = SmsSender(runner, authenticator=lambda: authenticated.append(True))
+    assert sender.send("10086", "测试短信") == "success"
+    call = runner.calls[0]
+    assert call[:4] == ["ip", "netns", "exec", "sms-test"]
+    assert "goformId=SEND_SMS" in call
+    assert "Number=10086" in call
+    assert "MessageBody=测试短信" in call
+    assert authenticated == [True]
+
+
+def test_sms_sender_rejects_unconfirmed_device_result():
+    runner = FakeRunner([CommandResult(0, json.dumps({"result": "unknown"}), "")])
+    with pytest.raises(SmsSendError):
+        SmsSender(runner, authenticator=lambda: None).send("10086", "测试")
 
 
 def test_worker_does_not_send_without_smtp(db):
@@ -352,6 +435,51 @@ def test_worker_redacts_secret_from_failure_state(db):
     worker = Worker(db, BrokenNamespace(), ReaderStub([]), MailerStub())
     worker.run_once()
     assert "my-secret" not in db.get_state("last_error")
+
+
+def test_worker_sends_only_one_enabled_outbound_per_run(db):
+    sender = SmsSenderStub()
+    db.import_baseline([])
+    db.save_settings({"enable_sms_send": "1"})
+    first = db.create_outbound("send-1", "10086", "第一条")
+    second = db.create_outbound("send-2", "10010", "第二条")
+    worker = Worker(db, NamespaceStub(), ReaderStub([[]]), MailerStub(), sender)
+    worker.run_once()
+    assert sender.sent == [("10086", "第一条")]
+    assert db.get_outbound(first)["status"] == "sent"
+    assert db.get_outbound(second)["status"] == "pending"
+
+
+def test_worker_outbound_log_masks_number_and_body(db, caplog):
+    sender = SmsSenderStub()
+    db.import_baseline([])
+    db.save_settings({"enable_sms_send": "1"})
+    db.create_outbound("masked-log", "13800138000", "正文绝不能进入日志")
+    caplog.set_level("INFO")
+    Worker(db, NamespaceStub(), ReaderStub([[]]), MailerStub(), sender).run_once()
+    assert "13800138000" not in caplog.text
+    assert "正文绝不能进入日志" not in caplog.text
+    assert "1380***8000" in caplog.text
+
+
+def test_worker_does_not_send_outbound_when_disabled(db):
+    sender = SmsSenderStub()
+    db.import_baseline([])
+    db.create_outbound("disabled", "10086", "不会发送")
+    Worker(db, NamespaceStub(), ReaderStub([[]]), MailerStub(), sender).run_once()
+    assert sender.sent == []
+
+
+def test_worker_does_not_send_outbound_when_rate_limited(db):
+    sender = SmsSenderStub()
+    db.import_baseline([])
+    db.save_settings({"enable_sms_send": "1"})
+    for index in range(3):
+        task_id = db.create_outbound(f"old-{index}", "10010", "已尝试")
+        db.claim_outbound()
+        db.mark_outbound_failed(task_id, "失败")
+    Worker(db, NamespaceStub(), ReaderStub([[]]), MailerStub(), sender).run_once()
+    assert sender.sent == []
 
 
 def test_mailer_uses_direct_smtp_and_utf8():

@@ -32,6 +32,7 @@ DEFAULT_SETTINGS = {
     "show_full_number": "0",
     "retry_count": "3",
     "allow_manual_history": "0",
+    "enable_sms_send": "0",
 }
 
 
@@ -60,6 +61,11 @@ def normalize_sms_settings(values: dict[str, str]) -> dict[str, str]:
     result = dict(values)
     result["poll_interval"] = str(max(5, int(values.get("poll_interval", 10))))
     result["retry_count"] = str(max(0, min(10, int(values.get("retry_count", 3)))))
-    for key in ("auto_forward", "show_full_number", "allow_manual_history"):
+    for key in (
+        "auto_forward",
+        "show_full_number",
+        "allow_manual_history",
+        "enable_sms_send",
+    ):
         result[key] = "1" if values.get(key) in ("1", "true", "on", True) else "0"
     return result

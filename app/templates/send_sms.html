@@ -1,0 +1,20 @@
+{% extends 'base.html' %}
+{% block title %}发送短信{% endblock %}
+{% block content %}
+<h1>单条短信发送</h1>
+{% if settings.enable_sms_send != '1' %}
+<div class="error">发送功能当前关闭。请先到“短信设置”中显式启用。</div>
+{% else %}
+<form method="post" id="send-sms-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="request_token" value="{{ request_token }}">
+  <label>收件号码<input name="recipient" required maxlength="21" pattern="\+?[0-9]{3,20}" placeholder="例如：13800138000"></label>
+  <label>短信正文<textarea name="content" required maxlength="500" rows="7" placeholder="最多 500 个字符"></textarea></label>
+  <label class="check"><input type="checkbox" name="confirm_send" value="1" required>我已核对号码和正文，确认立即发送这条短信</label>
+  <button type="submit" data-confirm-send>确认发送单条短信</button>
+</form>
+{% endif %}
+<section><h2>最近发送记录</h2><div class="table"><table><thead><tr><th>ID</th><th>号码</th><th>状态</th><th>创建时间</th><th>发送时间</th><th>错误</th></tr></thead><tbody>
+{% for item in records %}<tr><td><a href="/outbound/{{ item.id }}">{{ item.id }}</a></td><td>{{ item.recipient if settings.show_full_number=='1' else mask_number(item.recipient) }}</td><td>{{ item.status }}</td><td>{{ item.created_at }}</td><td>{{ item.sent_at or '-' }}</td><td>{{ item.last_error }}</td></tr>{% else %}<tr><td colspan="6">暂无发送记录</td></tr>{% endfor %}
+</tbody></table></div></section>
+{% endblock %}

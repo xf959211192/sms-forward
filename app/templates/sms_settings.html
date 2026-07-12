@@ -11,6 +11,7 @@
   {% for key,label in [('auto_forward','启用自动转发'),('show_full_number','显示完整号码'),('allow_manual_history','允许手动转发历史短信')] %}
   <label class="check"><input type="checkbox" name="{{ key }}" value="1" {% if settings[key]=='1' %}checked{% endif %}>{{ label }}</label>
   {% endfor %}
+  <label class="check"><input type="checkbox" name="enable_sms_send" value="1" {% if settings.enable_sms_send=='1' %}checked{% endif %}>启用单条短信发送（高风险操作）</label>
   <button>保存设置</button>
 </form>
 {% endblock %}

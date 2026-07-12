@@ -7,12 +7,13 @@ import logging
 import threading
 from datetime import datetime
 
-from .config import redact
+from .config import mask_number, redact
 
 
 class Worker:
-    def __init__(self, database, namespace_manager, sms_reader, mailer):
+    def __init__(self, database, namespace_manager, sms_reader, mailer, sms_sender=None):
         self.db, self.namespace, self.reader, self.mailer = database, namespace_manager, sms_reader, mailer
+        self.sms_sender = sms_sender
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -66,6 +67,7 @@ class Worker:
                 if new_count:
                     self.log.info("检测到 %d 条新短信", new_count)
                 self._forward_pending()
+            self._process_one_outbound()
             self.db.set_state("sms_api_ok", "1")
             self.db.set_state("last_success_at", now)
             self.db.set_state("last_error", "")
@@ -108,6 +110,42 @@ class Worker:
             raise ValueError("SMTP 尚未配置")
         self.mailer.send(settings, message)
         self.db.mark_sent(sms_id, manual=True)
+
+    def _process_one_outbound(self):
+        if not self.sms_sender:
+            return
+        settings = self.db.get_settings(include_secret=True)
+        if settings.get("enable_sms_send") != "1":
+            return
+        if self.db.outbound_attempts_last_minute() >= 3:
+            self.log.warning("短信发送达到每分钟 3 条限制，任务保持排队")
+            return
+        task = self.db.claim_outbound()
+        if not task:
+            return
+        masked = mask_number(task["recipient"])
+        try:
+            result = self.sms_sender.send(task["recipient"], task["content"])
+            self.db.mark_outbound_sent(task["id"], result)
+            self.log.info(
+                "单条短信任务 %s 发送成功，号码=%s，正文长度=%d",
+                task["id"],
+                masked,
+                len(task["content"]),
+            )
+        except Exception as exc:
+            error = redact(
+                str(exc),
+                [settings.get("device_password", ""), settings.get("smtp_secret", "")],
+            )
+            self.db.mark_outbound_failed(task["id"], error)
+            self.log.warning(
+                "单条短信任务 %s 发送失败，号码=%s，正文长度=%d，错误=%s",
+                task["id"],
+                masked,
+                len(task["content"]),
+                error,
+            )
 
 
 def state_as_json(value):

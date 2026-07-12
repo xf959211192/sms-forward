@@ -67,7 +67,7 @@ class SmsReader:
         argv.append(url)
         return self.runner.run(argv, timeout=12)
 
-    def _ensure_authenticated(self):
+    def ensure_authenticated(self):
         result = self._curl(DEVICE_LOGINFO_URL)
         if result.returncode:
             raise RuntimeError(result.stderr.strip() or "设备登录状态检查失败")
@@ -104,7 +104,7 @@ class SmsReader:
     def fetch(self) -> list[dict]:
         LOGGER.info("开始读取短信接口")
         if self.settings_provider:
-            self._ensure_authenticated()
+            self.ensure_authenticated()
         result = self._curl(SMS_URL)
         if result.returncode:
             raise RuntimeError(result.stderr.strip() or "短信接口读取失败")

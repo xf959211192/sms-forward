@@ -61,9 +61,31 @@ class Database:
                     manual INTEGER NOT NULL DEFAULT 0,
                     FOREIGN KEY(message_id) REFERENCES messages(id)
                 );
+                CREATE TABLE IF NOT EXISTS outbound_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    request_token TEXT NOT NULL UNIQUE,
+                    recipient TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    device_result TEXT NOT NULL DEFAULT '',
+                    last_error TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    sent_at TEXT,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_outbound_status
+                    ON outbound_messages(status, created_at);
             """)
             for key, value in DEFAULT_SETTINGS.items():
                 db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (key, value))
+            now = datetime.now().isoformat(timespec="seconds")
+            db.execute(
+                """UPDATE outbound_messages
+                   SET status='failed',last_error='服务重启，发送结果未知，禁止自动重试',updated_at=?
+                   WHERE status='sending'""",
+                (now,),
+            )
         try:
             os.chmod(self.path, 0o600)
         except OSError:
@@ -236,3 +258,72 @@ class Database:
             "failed": counts.get("failed", 0),
             "pending": counts.get("pending", 0),
         }
+
+    def create_outbound(self, request_token: str, recipient: str, content: str) -> int:
+        now = datetime.now().isoformat(timespec="seconds")
+        with self.transaction() as db:
+            db.execute(
+                """INSERT OR IGNORE INTO outbound_messages
+                   (request_token,recipient,content,status,created_at,updated_at)
+                   VALUES(?,?,?,'pending',?,?)""",
+                (request_token, recipient, content, now, now),
+            )
+            row = db.execute(
+                "SELECT id FROM outbound_messages WHERE request_token=?",
+                (request_token,),
+            ).fetchone()
+            return int(row["id"])
+
+    def claim_outbound(self):
+        now = datetime.now().isoformat(timespec="seconds")
+        with self.transaction() as db:
+            row = db.execute("SELECT * FROM outbound_messages WHERE status='pending' ORDER BY id LIMIT 1").fetchone()
+            if not row:
+                return None
+            db.execute(
+                "UPDATE outbound_messages SET status='sending',attempts=attempts+1,updated_at=? "
+                "WHERE id=? AND status='pending'",
+                (now, row["id"]),
+            )
+            claimed = db.execute("SELECT * FROM outbound_messages WHERE id=?", (row["id"],)).fetchone()
+            return dict(claimed)
+
+    def mark_outbound_sent(self, task_id: int, device_result: str):
+        now = datetime.now().isoformat(timespec="seconds")
+        with self.connect() as db:
+            db.execute(
+                """UPDATE outbound_messages SET status='sent',device_result=?,last_error='',
+                   sent_at=?,updated_at=? WHERE id=? AND status='sending'""",
+                (device_result, now, now, task_id),
+            )
+
+    def mark_outbound_failed(self, task_id: int, error: str):
+        now = datetime.now().isoformat(timespec="seconds")
+        with self.connect() as db:
+            db.execute(
+                """UPDATE outbound_messages SET status='failed',last_error=?,updated_at=?
+                   WHERE id=? AND status='sending'""",
+                (error, now, task_id),
+            )
+
+    def get_outbound(self, task_id: int):
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM outbound_messages WHERE id=?", (task_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_outbound(self, limit=50):
+        with self.connect() as db:
+            rows = db.execute("SELECT * FROM outbound_messages ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def outbound_attempts_last_minute(self) -> int:
+        from datetime import timedelta
+
+        cutoff = (datetime.now() - timedelta(seconds=60)).isoformat(timespec="seconds")
+        with self.connect() as db:
+            row = db.execute(
+                """SELECT count(*) count FROM outbound_messages
+                   WHERE attempts > 0 AND updated_at >= ?""",
+                (cutoff,),
+            ).fetchone()
+        return int(row["count"])

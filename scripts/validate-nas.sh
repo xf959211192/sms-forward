@@ -89,9 +89,16 @@ with sqlite3.connect(path) as db:
     historical = db.execute("SELECT count(*) FROM messages WHERE status='historical'").fetchone()[0]
     attempts = db.execute("SELECT count(*) FROM mail_attempts").fetchone()[0]
     settings = dict(db.execute("SELECT key,value FROM settings"))
+    outbound_table = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='outbound_messages'"
+    ).fetchone()
+    assert outbound_table, '缺少 outbound_messages 发送记录表'
+    assert settings.get('enable_sms_send', '0') in {'0', '1'}, 'enable_sms_send 配置无效'
     if not settings.get('smtp_secret'):
         assert attempts == 0, 'SMTP 未配置时不应产生邮件发送尝试'
-    print(json.dumps({'historical': historical, 'mail_attempts': attempts, 'sms_api_ok': True}, ensure_ascii=False))
+    print(json.dumps({'historical': historical, 'mail_attempts': attempts, 'sms_api_ok': True,
+                      'outbound_table': True, 'sms_send_enabled': settings.get('enable_sms_send') == '1'},
+                     ensure_ascii=False))
 PY
 
 echo "[8/8] 输出最近日志"
