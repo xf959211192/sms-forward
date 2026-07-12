@@ -120,6 +120,14 @@ class SmsReader:
             except (ValueError, UnicodeDecodeError) as exc:
                 content = f"[解码失败：{exc}]"
                 LOGGER.warning("短信 %s 解码失败：%s", raw.get("id", "未知"), type(exc).__name__)
+            tag = str(raw.get("tag", ""))
+            kind = {
+                "0": "received",
+                "1": "received",
+                "2": "device_sent",
+                "3": "device_send_failed",
+                "4": "draft",
+            }.get(tag, "unknown")
             output.append(
                 {
                     "id": str(raw["id"]),
@@ -129,8 +137,8 @@ class SmsReader:
                     "raw_date": str(raw.get("date", "")),
                     "local_date": parsed.local,
                     "timezone_raw": parsed.timezone_raw,
-                    "tag": str(raw.get("tag", "")),
-                    "kind": "received",
+                    "tag": tag,
+                    "kind": kind,
                 }
             )
         LOGGER.info("短信接口读取成功，共 %d 条", len(output))

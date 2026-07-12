@@ -191,7 +191,8 @@ class Database:
         with self.transaction() as db:
             before = db.total_changes
             for sms in messages:
-                self._insert_message(db, sms, "pending")
+                status = "pending" if sms.get("kind") == "received" else sms.get("kind", "unknown")
+                self._insert_message(db, sms, status)
             return db.total_changes - before
 
     def get_message(self, sms_id: str):

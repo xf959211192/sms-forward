@@ -38,6 +38,7 @@ class SmsSender:
     def send(self, recipient: str, content: str) -> str:
         recipient = validate_recipient(recipient)
         content = validate_content(content)
+        encoded_content = content.encode("utf-16-be").hex().upper()
         self.authenticator()
         sms_time = datetime.now().strftime("%y;%m;%d;%H;%M;%S;+32")
         argv = [
@@ -68,7 +69,7 @@ class SmsSender:
             "--data-urlencode",
             f"sms_time={sms_time}",
             "--data-urlencode",
-            f"MessageBody={content}",
+            f"MessageBody={encoded_content}",
             "--data-urlencode",
             "ID=-1",
             "--data-urlencode",

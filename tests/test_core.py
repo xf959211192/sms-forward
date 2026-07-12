@@ -104,6 +104,25 @@ def test_reader_logs_decode_error_without_sms_body(caplog):
     assert "这不是十六进制" not in caplog.text
 
 
+def test_reader_classifies_device_sent_message_without_forwarding_kind():
+    payload = json.dumps(
+        {
+            "messages": [
+                {
+                    "id": "27",
+                    "number": "10086",
+                    "content": "003100320033",
+                    "date": "26,07,12,19,58,33,+12",
+                    "tag": "2",
+                }
+            ]
+        }
+    )
+    message = SmsReader(FakeRunner([CommandResult(0, payload, "")])).fetch()[0]
+    assert message["kind"] == "device_sent"
+    assert message["content"] == "123"
+
+
 def test_reader_requires_device_password_when_modem_is_logged_out(tmp_path):
     reader = SmsReader(
         FakeRunner([CommandResult(0, json.dumps({"loginfo": ""}), "")]),
@@ -326,6 +345,15 @@ def test_import_new_returns_only_new_count(db):
     assert db.import_new([sample_sms("25")]) == 0
 
 
+def test_device_sent_message_is_saved_but_never_queued_for_email(db):
+    db.import_baseline([])
+    sent = sample_sms("27")
+    sent["kind"] = "device_sent"
+    db.import_new([sent])
+    assert db.get_message("27")["status"] == "device_sent"
+    assert db.pending_messages() == []
+
+
 def test_outbound_token_is_unique_and_state_is_persistent(db):
     first = db.create_outbound("token-1", "+8613800138000", "测试短信")
     second = db.create_outbound("token-1", "+8613800138000", "测试短信")
@@ -386,8 +414,15 @@ def test_sms_sender_uses_netns_and_only_send_sms_command():
     assert call[:4] == ["ip", "netns", "exec", "sms-test"]
     assert "goformId=SEND_SMS" in call
     assert "Number=10086" in call
-    assert "MessageBody=测试短信" in call
+    assert "MessageBody=6D4B8BD577ED4FE1" in call
+    assert "测试短信" not in " ".join(call)
     assert authenticated == [True]
+
+
+def test_sms_sender_encodes_ascii_as_utf16be_hex():
+    runner = FakeRunner([CommandResult(0, json.dumps({"result": "success"}), "")])
+    SmsSender(runner, authenticator=lambda: None).send("10086", "123")
+    assert "MessageBody=003100320033" in runner.calls[0]
 
 
 def test_sms_sender_rejects_unconfirmed_device_result():
