@@ -161,26 +161,40 @@ def test_compose_contract():
     assert "/sys:/sys:ro" in text
     assert "./data:/app/data" in text
     assert "./logs:/app/logs" in text
-    assert "--workers 1" in Path("scripts/entrypoint.sh").read_text(encoding="utf-8")
-    assert "--threads 4" in Path("scripts/entrypoint.sh").read_text(encoding="utf-8")
+    for variable in ["TARGET_MAC", "TARGET_USB_ID", "DEVICE_IP", "NETNS_NAME", "NETNS_ADDRESS", "WEB_PORT"]:
+        assert f"{variable}: ${{{variable}:-" in text
+    assert "$${WEB_PORT:-18083}" in text
+    entrypoint = Path("scripts/entrypoint.sh").read_text(encoding="utf-8")
+    assert "--workers 1" in entrypoint
+    assert "--threads 4" in entrypoint
+    assert '0.0.0.0:${WEB_PORT}' in entrypoint
     assert b"\r\n" not in Path("scripts/entrypoint.sh").read_bytes()
 
 
-def test_nas_validator_covers_runtime_acceptance():
+def test_example_environment_is_complete_and_private_environment_is_ignored():
+    example = Path(".env.example").read_text(encoding="utf-8")
+    ignored = Path(".gitignore").read_text(encoding="utf-8").splitlines()
+    for variable in ["TARGET_MAC", "TARGET_USB_ID", "DEVICE_IP", "NETNS_NAME", "NETNS_ADDRESS", "WEB_PORT", "TZ"]:
+        assert f"{variable}=" in example
+    assert ".env" in ignored
+    assert "PASSWORD=" not in example
+    assert "SECRET=" not in example
+
+
+def test_nas_validator_uses_deployment_configuration():
     script = Path("scripts/validate-nas.sh").read_text(encoding="utf-8")
     for command in [
         "docker compose build",
         "docker compose up -d",
         "docker compose ps",
-        "http://127.0.0.1:18083/api/status",
-        "docker compose exec -T sms-forward-app ip netns exec sms-test ip -4 address",
-        "docker compose exec -T sms-forward-app ip netns exec sms-test ip -4 route",
+        'http://127.0.0.1:${WEB_PORT}/api/status',
+        'ip netns exec "$NETNS_NAME" ip -4 address',
+        'ip netns exec "$NETNS_NAME" ip -4 route',
         "docker compose logs",
     ]:
         assert command in script
-    assert "default" in script
-    assert "192.168.0.101/24" in script
-    assert "34:4b:50:00:00:00" in script
+    for variable in ["TARGET_MAC", "DEVICE_IP", "NETNS_NAME", "NETNS_ADDRESS", "WEB_PORT", "ALLOWED_ROUTE"]:
+        assert variable in script
     assert "/tmp/" not in script
     assert "sms_api_ok" in script
     assert "outbound_messages" in script

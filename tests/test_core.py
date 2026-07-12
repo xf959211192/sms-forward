@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from app.config import DEFAULT_SETTINGS, mask_number, redact
+from app.config import DEFAULT_SETTINGS, load_runtime_config, mask_number, redact
 from app.database import Database
 from app.mailer import Mailer, probe_smtp_egress
 from app.namespace_manager import CommandResult, NamespaceManager
@@ -35,6 +35,53 @@ def test_config_mask_and_redact():
     assert DEFAULT_SETTINGS["poll_interval"] == "10"
     assert mask_number("10694353402459792") == "1069*********9792"
     assert "secret" not in redact("password=secret", ["secret"])
+
+
+def test_runtime_config_uses_safe_defaults():
+    config = load_runtime_config({})
+    assert config.target_mac == "34:4b:50:00:00:00"
+    assert config.target_usb_id == "19d2:0581"
+    assert config.device_ip == "192.168.0.1"
+    assert config.netns_address == "192.168.0.101/24"
+    assert config.allowed_route == "192.168.0.0/24"
+    assert config.web_port == 18083
+    assert config.sms_url.startswith("http://192.168.0.1/")
+
+
+def test_runtime_config_accepts_custom_device_network():
+    config = load_runtime_config(
+        {
+            "TARGET_MAC": "AA-BB-CC-DD-EE-FF",
+            "TARGET_USB_ID": "abcd:1234",
+            "DEVICE_IP": "10.20.30.1",
+            "NETNS_NAME": "my-sms",
+            "NETNS_ADDRESS": "10.20.30.99/24",
+            "WEB_PORT": "28083",
+        }
+    )
+    assert config.target_mac == "aa:bb:cc:dd:ee:ff"
+    assert config.target_usb_id == "abcd:1234"
+    assert config.device_ip == "10.20.30.1"
+    assert config.allowed_route == "10.20.30.0/24"
+    assert config.device_referer == "http://10.20.30.1/index.html"
+    assert config.web_port == 28083
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ({"TARGET_MAC": "not-a-mac"}, "TARGET_MAC"),
+        ({"TARGET_USB_ID": "19d2"}, "TARGET_USB_ID"),
+        ({"DEVICE_IP": "999.1.1.1"}, "DEVICE_IP"),
+        ({"NETNS_ADDRESS": "192.168.0.0/24"}, "NETNS_ADDRESS"),
+        ({"DEVICE_IP": "10.0.0.1"}, "同一网段"),
+        ({"NETNS_NAME": "sms test"}, "NETNS_NAME"),
+        ({"WEB_PORT": "70000"}, "WEB_PORT"),
+    ],
+)
+def test_runtime_config_rejects_unsafe_values(values, message):
+    with pytest.raises(ValueError, match=message):
+        load_runtime_config(values)
 
 
 def test_database_baseline_is_atomic_and_unique(db):

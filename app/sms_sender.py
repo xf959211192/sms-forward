@@ -6,9 +6,8 @@ import json
 import re
 from datetime import datetime
 
-from .config import NETNS_NAME
+from .config import DEVICE_REFERER, NETNS_NAME, SEND_URL
 
-SEND_URL = "http://192.168.0.1/goform/goform_set_cmd_process"
 RECIPIENT_PATTERN = re.compile(r"^\+?\d{3,20}$")
 
 
@@ -55,7 +54,7 @@ class SmsSender:
             "--request",
             "POST",
             "--header",
-            "Referer: http://192.168.0.1/index.html",
+            f"Referer: {DEVICE_REFERER}",
             "--header",
             "X-Requested-With: XMLHttpRequest",
             "--data-urlencode",

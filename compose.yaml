@@ -9,14 +9,20 @@ services:
     environment:
       DATA_DIR: /app/data
       LOG_DIR: /app/logs
-      TZ: Asia/Shanghai
+      TARGET_MAC: ${TARGET_MAC:-34:4b:50:00:00:00}
+      TARGET_USB_ID: ${TARGET_USB_ID:-19d2:0581}
+      DEVICE_IP: ${DEVICE_IP:-192.168.0.1}
+      NETNS_NAME: ${NETNS_NAME:-sms-test}
+      NETNS_ADDRESS: ${NETNS_ADDRESS:-192.168.0.101/24}
+      WEB_PORT: ${WEB_PORT:-18083}
+      TZ: ${TZ:-Asia/Shanghai}
     volumes:
       - ./data:/app/data
       - ./logs:/app/logs
       - /var/run/netns:/var/run/netns
       - /sys:/sys:ro
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:18083/api/status"]
+      test: ["CMD-SHELL", "curl --fail --silent http://127.0.0.1:$${WEB_PORT:-18083}/api/status"]
       interval: 30s
       timeout: 5s
       retries: 3

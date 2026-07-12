@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from .config import DEVICE_LOGIN_URL, DEVICE_LOGINFO_URL, NETNS_NAME, SMS_URL
+from .config import DEVICE_LOGIN_URL, DEVICE_LOGINFO_URL, DEVICE_REFERER, NETNS_NAME, SMS_URL
 
 LOGGER = logging.getLogger("sms_forward.reader")
 
@@ -57,7 +57,7 @@ class SmsReader:
             "--max-time",
             "8",
             "--header",
-            "Referer: http://192.168.0.1/index.html",
+            f"Referer: {DEVICE_REFERER}",
             "--header",
             "X-Requested-With: XMLHttpRequest",
         ]

@@ -5,6 +5,20 @@ set -eu
 PROJECT_DIR=${PROJECT_DIR:-/vol1/1000/sms-forward}
 cd "$PROJECT_DIR"
 
+# Compose 会自动读取 .env；验收脚本也读取同一文件，避免检查写死的默认值。
+if [ -f .env ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . ./.env
+  set +a
+fi
+: "${TARGET_MAC:=34:4b:50:00:00:00}"
+: "${DEVICE_IP:=192.168.0.1}"
+: "${NETNS_NAME:=sms-test}"
+: "${NETNS_ADDRESS:=192.168.0.101/24}"
+: "${WEB_PORT:=18083}"
+TARGET_MAC=$(printf '%s' "$TARGET_MAC" | tr '[:upper:]-' '[:lower:]:')
+
 echo "[1/8] 校验 Compose 配置"
 docker compose config --quiet
 
@@ -13,15 +27,16 @@ docker compose build
 
 echo "[3/8] 启动项目"
 docker compose up -d
+ALLOWED_ROUTE=$(docker compose exec -T sms-forward-app python -c "from app.config import ALLOWED_ROUTE; print(ALLOWED_ROUTE)")
 
 echo "[4/8] 等待 Web UI"
 attempt=0
-until curl --fail --silent http://127.0.0.1:18083/api/status >/dev/null; do
+until curl --fail --silent "http://127.0.0.1:${WEB_PORT}/api/status" >/dev/null; do
   attempt=$((attempt + 1))
   if [ "$attempt" -ge 30 ]; then
     docker compose ps
     docker compose logs --tail=200
-    echo "Web UI 在 60 秒内未就绪" >&2
+    echo "Web UI 在 60 秒内未就绪，请检查 WEB_PORT=${WEB_PORT}" >&2
     exit 1
   fi
   sleep 2
@@ -36,29 +51,30 @@ if [ "$running" -ne 1 ]; then
 fi
 
 echo "[6/8] 检查网络命名空间"
-docker compose exec -T sms-forward-app ip netns list | grep -q '^sms-test\b'
-mac_count=$(docker compose exec -T sms-forward-app ip netns exec sms-test ip -o link | grep -ci 'link/ether 34:4b:50:00:00:00' || true)
+docker compose exec -T sms-forward-app ip netns list | grep -q "^${NETNS_NAME}\\b"
+mac_count=$(docker compose exec -T sms-forward-app ip netns exec "$NETNS_NAME" ip -o link | grep -ci "link/ether ${TARGET_MAC}" || true)
 if [ "$mac_count" -ne 1 ]; then
-  echo "sms-test 中未唯一识别目标 MAC 34:4b:50:00:00:00" >&2
-  docker compose exec -T sms-forward-app ip netns exec sms-test ip -o link
+  echo "${NETNS_NAME} 中未唯一识别目标 MAC ${TARGET_MAC}" >&2
+  docker compose exec -T sms-forward-app ip netns exec "$NETNS_NAME" ip -o link
   exit 1
 fi
-addresses=$(docker compose exec -T sms-forward-app ip netns exec sms-test ip -4 address show scope global | grep -o '192\.168\.0\.101/24' || true)
-if [ "$addresses" != "192.168.0.101/24" ]; then
-  echo "sms-test 未配置唯一目标地址 192.168.0.101/24" >&2
-  docker compose exec -T sms-forward-app ip netns exec sms-test ip -4 address
+addresses=$(docker compose exec -T sms-forward-app ip netns exec "$NETNS_NAME" ip -4 -o address show scope global | awk '{print $4}')
+if [ "$addresses" != "$NETNS_ADDRESS" ]; then
+  echo "${NETNS_NAME} 未配置唯一目标地址 ${NETNS_ADDRESS}" >&2
+  docker compose exec -T sms-forward-app ip netns exec "$NETNS_NAME" ip -4 address
   exit 1
 fi
 
-routes=$(docker compose exec -T sms-forward-app ip netns exec sms-test ip -4 route)
+routes=$(docker compose exec -T sms-forward-app ip netns exec "$NETNS_NAME" ip -4 route)
 if printf '%s\n' "$routes" | grep -q '^default\b'; then
-  echo "sms-test 中发现禁止的 default 路由" >&2
+  echo "${NETNS_NAME} 中发现禁止的 default 路由" >&2
   printf '%s\n' "$routes"
   exit 1
 fi
 route_count=$(printf '%s\n' "$routes" | grep -cve '^$')
-if [ "$route_count" -ne 1 ] || ! printf '%s\n' "$routes" | grep -q '^192\.168\.0\.0/24 dev .* scope link'; then
-  echo "sms-test 路由不是唯一的 192.168.0.0/24 直连路由" >&2
+route_network=$(printf '%s\n' "$routes" | awk 'NF {print $1}')
+if [ "$route_count" -ne 1 ] || [ "$route_network" != "$ALLOWED_ROUTE" ]; then
+  echo "${NETNS_NAME} 路由不是唯一的 ${ALLOWED_ROUTE} 直连路由" >&2
   printf '%s\n' "$routes"
   exit 1
 fi
@@ -103,4 +119,4 @@ PY
 
 echo "[8/8] 输出最近日志"
 docker compose logs --tail=100
-echo "验收通过：UI http://192.168.15.17:18083"
+echo "验收通过：请使用 http://<NAS局域网IP>:${WEB_PORT} 打开 UI；设备后台 ${DEVICE_IP} 仅在 ${NETNS_NAME} 中访问"
