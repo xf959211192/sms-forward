@@ -1,0 +1,211 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from app.config import DEFAULT_SETTINGS, mask_number, redact
+from app.database import Database
+from app.mailer import Mailer, probe_smtp_egress
+from app.namespace_manager import CommandResult, NamespaceManager
+from app.sms_reader import SmsReader, decode_ucs2, parse_sms_date
+from app.worker import Worker
+
+
+@pytest.fixture
+def db(tmp_path):
+    return Database(tmp_path / "sms.db")
+
+
+def sample_sms(sms_id="24"):
+    return {
+        "id": sms_id,
+        "number": "10694353402459792",
+        "content": "【网易】欢迎使用",
+        "raw_content": "30107F51661330116B228FCE4F7F7528",
+        "raw_date": "26,07,12,14,00,31,+32",
+        "local_date": "2026-07-12 14:00:31",
+        "timezone_raw": "+32",
+        "tag": "0",
+        "kind": "received",
+    }
+
+
+def test_config_mask_and_redact():
+    assert DEFAULT_SETTINGS["poll_interval"] == "10"
+    assert mask_number("10694353402459792") == "1069*********9792"
+    assert "secret" not in redact("password=secret", ["secret"])
+
+
+def test_database_baseline_is_atomic_and_unique(db):
+    db.import_baseline([sample_sms()])
+    db.import_baseline([sample_sms()])
+    assert db.get_state("baseline_complete") == "1"
+    assert db.stats()["total"] == 1
+    assert db.get_message("24")["status"] == "historical"
+
+
+def test_blank_secret_keeps_previous_and_public_view_hides_it(db):
+    db.save_mail_settings({"sender": "a@qq.com", "smtp_secret": "secret"})
+    db.save_mail_settings({"sender": "b@qq.com", "smtp_secret": ""})
+    assert db.get_mail_settings(include_secret=True)["smtp_secret"] == "secret"
+    public = db.get_mail_settings()
+    assert public["secret_configured"] is True
+    assert "smtp_secret" not in public
+
+
+def test_decode_and_parse_date():
+    assert decode_ucs2("30107F51661330116B228FCE4F7F7528") == "【网易】欢迎使用"
+    parsed = parse_sms_date("26,07,12,14,00,31,+32")
+    assert parsed.local == "2026-07-12 14:00:31"
+    assert parsed.timezone_raw == "+32"
+
+
+class FakeRunner:
+    def __init__(self, responses=None):
+        self.calls = []
+        self.responses = list(responses or [])
+
+    def run(self, argv, timeout=10, check=False):
+        self.calls.append(list(argv))
+        if self.responses:
+            return self.responses.pop(0)
+        return CommandResult(0, "", "")
+
+
+def test_reader_always_uses_sms_namespace():
+    payload = json.dumps({"messages": []})
+    runner = FakeRunner([CommandResult(0, payload, "")])
+    assert SmsReader(runner).fetch() == []
+    assert runner.calls[0][:4] == ["ip", "netns", "exec", "sms-test"]
+
+
+def test_namespace_manager_uses_exact_mac_and_removes_default():
+    host = json.dumps(
+        [
+            {"ifname": "enx9", "address": "34:4b:50:00:00:00"},
+            {"ifname": "enx10", "address": "00:11:22:33:44:55"},
+        ]
+    )
+    ns = json.dumps([{"ifname": "lo", "address": "00:00:00:00:00:00"}])
+
+    class RuleRunner(FakeRunner):
+        def __init__(self):
+            super().__init__()
+            self.route_reads = 0
+
+        def run(self, argv, timeout=10, check=False):
+            self.calls.append(list(argv))
+            if argv == ["ip", "netns", "list"]:
+                return CommandResult(0, "sms-test\n", "")
+            if argv == ["ip", "-j", "link", "show"]:
+                return CommandResult(0, host, "")
+            if argv[-4:] == ["ip", "-j", "link", "show"]:
+                return CommandResult(0, ns, "")
+            if argv[-2:] == ["route", "show"]:
+                self.route_reads += 1
+                routes = (
+                    "default via 192.168.0.1 dev enx9\n192.168.0.0/24 dev enx9 scope link"
+                    if self.route_reads == 1
+                    else "192.168.0.0/24 dev enx9 scope link"
+                )
+                return CommandResult(0, routes, "")
+            if "address" in argv and "show" in argv:
+                return CommandResult(0, '[{"addr_info":[{"local":"192.168.0.101","prefixlen":24}]}]', "")
+            return CommandResult(0, "", "")
+
+    runner = RuleRunner()
+    state = NamespaceManager(runner=runner, sys_root=Path("Z:/missing")).reconcile()
+    assert state.safe is True
+    assert state.ifname == "enx9"
+    assert any("route" in call and "del" in call and "default" in call for call in runner.calls)
+    assert not any("enx10" in call for call in runner.calls)
+
+
+class ReaderStub:
+    def __init__(self, batches):
+        self.batches = list(batches)
+
+    def fetch(self):
+        return self.batches.pop(0)
+
+
+class NamespaceStub:
+    def reconcile(self):
+        return type("State", (), {"safe": True, "to_dict": lambda self: {"safe": True}})()
+
+
+class MailerStub:
+    def __init__(self):
+        self.sent = []
+
+    def configured(self, settings):
+        return bool(settings.get("smtp_secret"))
+
+    def send(self, settings, message):
+        self.sent.append(message["id"])
+
+
+def test_worker_baseline_then_new_sms_and_no_duplicate(db):
+    mailer = MailerStub()
+    db.save_mail_settings({"sender": "a@qq.com", "recipient": "b@qq.com", "smtp_secret": "x"})
+    db.save_settings({"auto_forward": "1"})
+    worker = Worker(
+        db, NamespaceStub(), ReaderStub([[sample_sms()], [sample_sms(), sample_sms("25")], [sample_sms("25")]]), mailer
+    )
+    worker.run_once()
+    assert mailer.sent == []
+    worker.run_once()
+    worker.run_once()
+    assert mailer.sent == ["25"]
+    assert db.get_message("25")["status"] == "forwarded"
+
+
+def test_worker_does_not_send_without_smtp(db):
+    mailer = MailerStub()
+    worker = Worker(db, NamespaceStub(), ReaderStub([[], [sample_sms("25")]]), mailer)
+    worker.run_once()
+    worker.run_once()
+    assert mailer.sent == []
+    assert db.get_message("25")["status"] == "pending"
+
+
+def test_mailer_uses_direct_smtp_and_utf8():
+    events = {}
+
+    class SMTP:
+        def __init__(self, host, port, timeout, context):
+            events.update(host=host, port=port)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def login(self, sender, secret):
+            events["login"] = (sender, secret)
+
+        def send_message(self, message):
+            events["body"] = message.get_content()
+
+    Mailer(smtp_factory=SMTP).send(
+        {
+            "smtp_host": "smtp.qq.com",
+            "smtp_port": "465",
+            "sender": "a@qq.com",
+            "recipient": "b@qq.com",
+            "smtp_secret": "x",
+            "subject_prefix": "[短信转发]",
+        },
+        sample_sms(),
+    )
+    assert events["host"] == "smtp.qq.com"
+    assert "【网易】欢迎使用" in events["body"]
+
+
+def test_probe_smtp_egress_does_not_use_netns(monkeypatch):
+    monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: [(None, None, None, None, ("1.2.3.4", 0))])
+    runner = FakeRunner([CommandResult(0, "1.2.3.4 via 10.0.0.1 dev eth0 src 10.0.0.2", "")])
+    result = probe_smtp_egress("smtp.qq.com", runner)
+    assert runner.calls[0][:3] == ["ip", "route", "get"]
+    assert result["interface"] == "eth0"
